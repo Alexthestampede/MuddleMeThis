@@ -692,8 +692,7 @@ class DrawThingsClient:
             max_send_message_length: Maximum request size; defaults to 256 MB so
                 multi-image moodboards can be sent in one request.
             max_receive_message_length: Maximum response size. 16 MP image
-                models return ~45 MB fpzip tensors, which the old 32 MB cap
-                rejected with 'Received message larger than max'.
+                models return ~45 MB fpzip tensors.
         """
         self.server_address = server_address
 
