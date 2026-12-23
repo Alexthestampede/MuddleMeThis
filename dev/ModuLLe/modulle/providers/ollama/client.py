@@ -131,11 +131,15 @@ class OllamaClient:
             system: System prompt (optional)
             temperature: Generation temperature
             images: List of base64-encoded images (for vision models)
-            keep_alive: Optional duration the model stays loaded (e.g. "30m");
-                without it Ollama unloads after 5 min and the next call pays a
-                full cold start.
-            think: Optional bool; False disables reasoning output on models
-                that support it (Ollama ignores it for other models).
+            keep_alive: How long the model stays loaded (e.g. "30m"). Ollama
+                unloads after 5 minutes idle, so without this every call after
+                a pause pays a full cold start.
+            think: False disables reasoning output on models that support it;
+                Ollama ignores it for models that do not.
+            num_predict: Cap on generated tokens. Without a cap a looping model
+                can echo the whole context back.
+            repeat_penalty: Sampling repetition penalty.
+            stop: Optional list of stop sequences.
 
         Returns:
             Generated text, or None on error
@@ -206,10 +210,10 @@ class OllamaClient:
             model: Model name to use
             messages: List of message dicts with 'role' and 'content'
             temperature: Generation temperature
-            keep_alive: Optional duration the model stays loaded
-            think: Optional bool; False disables reasoning output
-            num_predict: Optional cap on generated tokens (loop protection)
-            repeat_penalty: Optional repetition penalty
+            keep_alive: How long the model stays loaded (e.g. "30m")
+            think: False disables reasoning output on supported models
+            num_predict: Cap on generated tokens (loop protection)
+            repeat_penalty: Sampling repetition penalty
 
         Returns:
             Generated response, or None on error
