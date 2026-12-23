@@ -157,11 +157,15 @@ class ReferenceImage:
         image: Image input (PIL Image, file path, or bytes)
         weight: Influence weight (0.0-1.0, default 1.0)
         hint_type: Type of reference ("shuffle" for edit models, "ipadapterplus" for IP-Adapter)
+        width: Optional encoded width in pixels; native image width if omitted
+        height: Optional encoded height in pixels; native image height if omitted
     """
 
     image: any  # PIL Image, path str, or bytes
     weight: float = 1.0
     hint_type: str = "shuffle"  # or "ipadapterplus", "ipadapterfull", etc.
+    width: Optional[int] = None
+    height: Optional[int] = None
 
 
 @dataclass
@@ -359,9 +363,25 @@ class ImageGenerationConfig:
     uses_sol_attention: bool = False
     sol_attention_start: int = 2
     sol_attention_tau: float = 0.5
+    snapback: bool = False
+    snapback_pixel_difference: float = 15.0
+    snapback_blur: float = 8.0
+    snapback_feather: float = 60.0
+    snapback_shade_match: bool = True
     # LoRA and ControlNet
     loras: List[LoRAConfig] = field(default_factory=list)
     controls: List[ControlNetConfig] = field(default_factory=list)
+
+    @classmethod
+    def from_preset(cls, preset, model: str, **overrides):
+        """Create a configuration from a bundled or custom generation preset.
+
+        ``preset`` may be a filename stem, display name, or GenerationPreset.
+        Explicit keyword overrides take precedence over preset values.
+        """
+        from presets import get_preset
+
+        return get_preset(preset).to_config(model=model, **overrides)
 
     def __post_init__(self):
         """Generate random seed if not provided."""
@@ -629,6 +649,15 @@ class ImageGenerationConfig:
             builder, self.sol_attention_start
         )
         GenerationConfiguration.AddSolAttentionTau(builder, self.sol_attention_tau)
+        GenerationConfiguration.AddSnapback(builder, self.snapback)
+        GenerationConfiguration.AddSnapbackPixelDifference(
+            builder, self.snapback_pixel_difference
+        )
+        GenerationConfiguration.AddSnapbackBlur(builder, self.snapback_blur)
+        GenerationConfiguration.AddSnapbackFeather(builder, self.snapback_feather)
+        GenerationConfiguration.AddSnapbackShadeMatch(
+            builder, self.snapback_shade_match
+        )
 
         config = GenerationConfiguration.End(builder)
         builder.Finish(config)
@@ -647,6 +676,7 @@ class DrawThingsClient:
         ssl_cert_path: Optional[str] = None,
         keepalive_time_ms: int = 60000,
         keepalive_timeout_ms: int = 20000,
+        max_send_message_length: int = 256 * 1024 * 1024,
     ):
         """Initialize Draw Things client.
 
@@ -657,15 +687,18 @@ class DrawThingsClient:
             enable_compression: Enable gzip compression for requests/responses.
             ssl_cert_path: Path to SSL certificate file (for self-signed certs).
             keepalive_time_ms: Interval between keepalive pings.
-            keepalive_timeout_ms: Time to wait for a ping ack.
+            keepalive_timeout_ms: Time to wait for a ping acknowledgement.
+            max_send_message_length: Maximum request size; defaults to 256 MB so
+                multi-image moodboards can be sent in one request.
         """
         self.server_address = server_address
 
-        # Conservative keepalive: the aggressive defaults (pings without calls,
-        # unlimited pings without data) invite GOAWAY "too_many_pings", which
-        # surfaces as "Stream removed (Socket closed)" mid-generation.
+        # Keepalive must stay conservative. Permitting pings without calls and
+        # leaving max_pings_without_data at 0 makes gRPC servers reply
+        # GOAWAY "too_many_pings"; the client then sees the stream die as
+        # "Stream removed (Socket closed)" in the middle of a long generation.
         options = [
-            ("grpc.max_send_message_length", 32 * 1024 * 1024),
+            ("grpc.max_send_message_length", max_send_message_length),
             ("grpc.max_receive_message_length", 32 * 1024 * 1024),
             ("grpc.keepalive_time_ms", keepalive_time_ms),
             ("grpc.keepalive_timeout_ms", keepalive_timeout_ms),
@@ -736,14 +769,17 @@ class DrawThingsClient:
         return self.stub.Echo(request)
 
     def _encode_image(
-        self, image_input, target_width: int, target_height: int
+        self,
+        image_input,
+        target_width: Optional[int] = None,
+        target_height: Optional[int] = None,
     ) -> bytes:
         """Encode an image to Draw Things tensor format.
 
         Args:
             image_input: PIL Image, file path string, or raw bytes
-            target_width: Target width to resize to
-            target_height: Target height to resize to
+            target_width: Target width to resize to, or None for native size
+            target_height: Target height to resize to, or None for native size
 
         Returns:
             Tensor-encoded bytes
@@ -751,7 +787,7 @@ class DrawThingsClient:
         from tensor_encoder import encode_image_to_tensor
         from io import BytesIO
 
-        if isinstance(image_input, str):
+        if isinstance(image_input, (str, Path)):
             pil_img = Image.open(image_input)
         elif isinstance(image_input, bytes):
             pil_img = Image.open(BytesIO(image_input))
@@ -763,9 +799,15 @@ class DrawThingsClient:
         if pil_img.mode != "RGB":
             pil_img = pil_img.convert("RGB")
 
-        target_size = (target_width, target_height)
-        if pil_img.size != target_size:
-            pil_img = pil_img.resize(target_size, Image.Resampling.LANCZOS)
+        if (target_width is None) != (target_height is None):
+            raise ValueError("target_width and target_height must be provided together")
+
+        if target_width is not None and target_height is not None:
+            if target_width <= 0 or target_height <= 0:
+                raise ValueError("Target image dimensions must be positive")
+            target_size = (target_width, target_height)
+            if pil_img.size != target_size:
+                pil_img = pil_img.resize(target_size, Image.Resampling.LANCZOS)
 
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
             tmp_path = tmp.name
@@ -903,21 +945,29 @@ class DrawThingsClient:
                     ref_path = ref_img.image
                     ref_weight = ref_img.weight
                     ref_hint_type = ref_img.hint_type
-                elif isinstance(ref_img, (str, Image.Image)):
+                    ref_width = getattr(ref_img, "width", None)
+                    ref_height = getattr(ref_img, "height", None)
+                elif isinstance(ref_img, (str, Path, bytes, Image.Image)):
                     # It's just an image path or PIL Image
                     ref_path = ref_img
                     ref_weight = 1.0
                     ref_hint_type = "shuffle"  # default for edit models
+                    ref_width = None
+                    ref_height = None
                 elif isinstance(ref_img, dict):
                     # Dict format
                     ref_path = ref_img.get("image", ref_img.get("path"))
                     ref_weight = ref_img.get("weight", 1.0)
                     ref_hint_type = ref_img.get("hint_type", "shuffle")
+                    ref_width = ref_img.get("width")
+                    ref_height = ref_img.get("height")
                 else:
                     continue
 
-                # Encode the reference image
-                ref_tensor = self._encode_image(ref_path, config.width, config.height)
+                # References stay at native size by default. Unlike the canvas
+                # input, they are independent visual tokens; resizing every ref
+                # to the output canvas can otherwise create enormous requests.
+                ref_tensor = self._encode_image(ref_path, ref_width, ref_height)
                 ref_hash = hashlib.sha256(ref_tensor).digest()
                 contents.append(ref_tensor)
 
@@ -1142,11 +1192,11 @@ class DrawThingsClient:
 
     @classmethod
     def decode_audio(cls, audio_chunks) -> Optional[bytes]:
-        """Decode GenerationResult.audio into one interleaved float32 PCM buffer.
+        """Decode ``GenerationResult.audio`` into one interleaved f32 PCM buffer.
 
         Each entry is a reassembled fpzip-compressed CCV tensor
-        (shape (channels, samples)). Entries that fail tensor decoding are
-        passed through as raw PCM. Returns None when empty.
+        (shape ``(channels, samples)``). Entries that fail tensor decoding are
+        passed through as raw PCM. Returns ``None`` when the list is empty.
         """
         from tensor_decoder import decode_audio_tensor
 
@@ -1167,17 +1217,17 @@ class DrawThingsClient:
         audio_sample_rate: int = 48000,
         video_duration: float = 0.0,
     ) -> str:
-        """Mux sanitized audio into an existing video file in place.
+        """Mux PCM audio into an existing video file, in place.
 
-        Sanitizes the audio (NaN/Inf removal, clamping, duration matching),
-        writes an intermediate WAV so ffmpeg can auto-detect the format, and
-        remuxes video (stream copy) + AAC audio. On failure the frames-only
-        video is restored.
+        Sanitizes the audio (NaN/Inf removal, clamping, even sample count,
+        duration trim/pad), writes an intermediate WAV so ffmpeg can detect the
+        format, then remuxes video (stream copy) + AAC. On failure the
+        frames-only video is restored.
 
-        Deliberately does NOT pass ``-shortest``: with ``-c:v copy`` it
-        truncates the video tail (measured 73 -> 70 frames) because the AAC
-        encoder lags. The audio is already trimmed/padded to the video
-        duration, so it is unnecessary when the duration is known.
+        Unlike a raw ``-f f32le`` pipe this cannot mis-align on odd byte
+        counts, and it deliberately omits ``-shortest`` when the target
+        duration is known: with ``-c:v copy`` ffmpeg truncates the video tail
+        because the AAC encoder lags (measured 73 frames -> 70).
         """
         import imageio_ffmpeg
         import struct
@@ -1195,6 +1245,7 @@ class DrawThingsClient:
         if had_invalid:
             print("Warning: Sanitized invalid audio samples (NaN/Inf) before muxing.")
 
+        # AAC/WAV need complete stereo frames
         if arr.size % 2 == 1:
             arr = np.append(arr, 0.0)
 
@@ -1223,12 +1274,12 @@ class DrawThingsClient:
             36 + data_size,
             b"WAVE",
             b"fmt ",
-            16,
+            16,  # fmt chunk size
             3,  # IEEE float
             2,  # stereo
             audio_sample_rate,
             byte_rate,
-            8,  # block align
+            8,  # block align (2 ch * 4 bytes)
             32,  # bits per sample
             b"data",
             data_size,
@@ -1240,16 +1291,11 @@ class DrawThingsClient:
 
             ffmpeg_path = imageio_ffmpeg.get_ffmpeg_exe()
             cmd = [
-                ffmpeg_path,
-                "-y",
-                "-i",
-                str(temp_video),
-                "-i",
-                str(temp_audio),
-                "-c:v",
-                "copy",
-                "-c:a",
-                "aac",
+                ffmpeg_path, "-y",
+                "-i", str(temp_video),
+                "-i", str(temp_audio),
+                "-c:v", "copy",
+                "-c:a", "aac",
             ]
             if video_duration <= 0:
                 cmd.append("-shortest")
@@ -1272,7 +1318,6 @@ class DrawThingsClient:
         fps: int = 24,
         audio: Optional[List[bytes]] = None,
         audio_sample_rate: int = 24000,
-        frame_decoder: Optional[Callable] = None,
     ) -> str:
         """Assemble decoded video frames into a playable video file.
 
@@ -1289,9 +1334,7 @@ class DrawThingsClient:
                    They are decoded to interleaved float32 PCM before muxing.
                    Pass a single pre-decoded bytes object to skip decoding.
             audio_sample_rate: Sample rate for the audio. 48000 for LTX 2.3,
-                   32000 for MiniMax H3, 24000 for other models.
-            frame_decoder: Optional callable turning a frame blob into a PIL
-                   Image/numpy array. Tensors are auto-detected otherwise.
+                   24000 for most other models (upstream ModelZoo default).
 
         Returns:
             Path to the saved video file
@@ -1306,11 +1349,7 @@ class DrawThingsClient:
             # Write frames-only video
             writer = imageio.get_writer(output_path, fps=fps, codec="libx264")
             for frame_bytes in frames:
-                if frame_decoder is not None:
-                    frame = frame_decoder(frame_bytes)
-                    if not isinstance(frame, np.ndarray):
-                        frame = np.asarray(frame.convert("RGB"))
-                elif _is_tensor_blob(frame_bytes):
+                if _is_tensor_blob(frame_bytes):
                     # Frames come back as CCV tensors; decode to pixels.
                     # Video codecs drop alpha, so flatten RGBA to RGB.
                     import numpy as _np
@@ -1325,9 +1364,11 @@ class DrawThingsClient:
             # If audio is provided, decode tensors and mux it in
             if audio:
                 try:
-                    pcm = self.decode_audio(audio) if not isinstance(
-                        audio, (bytes, bytearray)
-                    ) else bytes(audio)
+                    pcm = (
+                        bytes(audio)
+                        if isinstance(audio, (bytes, bytearray))
+                        else self.decode_audio(audio)
+                    )
                     if not pcm:
                         print("Warning: no decodable audio, keeping frames-only video.")
                     else:

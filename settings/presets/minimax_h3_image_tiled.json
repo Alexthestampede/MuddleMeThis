@@ -1,5 +1,5 @@
 {
-  "name": "MiniMax H3 Image \u2014 12GB tiled (beta)",
+  "name": "MiniMax H3 Image \u2014 12GB tiled ",
   "description": "MiniMax H3 Image at full 16MP with tiled decoding, for 12GB cards",
   "base_resolution": 4096,
   "clip_skip": 1,
@@ -20,5 +20,5 @@
   "decodingTileOverlap": 64,
   "tiledDiffusion": false,
   "colorCalibration": "none",
-  "notes": "BETA / UNVERIFIED: full 16MP (4096x4096) H3 Image with tiled decoding enabled. Same official sampling as the vanilla preset (6 steps, TFG 1, DDIM Trailing, shift 3). The H3 VAE reference decodes in 256px tiles (disabling tiling changes output), but 256px tiles are slow; community VRAM guidance is 8GB->512, 12GB->768, 16GB+->untiled, hence 768/64 here. Kontext-style: up to 16 refs as <Picture N>, strength 1.0. Not on .150 yet and gRPC support unconfirmed. ASSETS PRESENT BUT NOT SERVED: .150 has minimax_h3_image_i4x.ckpt (24.16GB) and minimax_h3_image_vae_f16.ckpt (1.09GB); the qwen3_vl_32b text encoder (~15.3GB) is the same one FastH3 Omni already runs with. The gRPC list_files does not advertise the model, which is a server-support gap, not a memory one: FastH3 Omni is 25.21GB (bigger) and runs on this box by spilling. Expect the same spill behaviour, not impossibility."
+  "notes": "VERIFIED (1024 and 4096): full 16MP (4096x4096) H3 Image with tiled decoding enabled. Same official sampling as the vanilla preset (6 steps, TFG 1, DDIM Trailing, shift 3). The H3 VAE reference decodes in 256px tiles (disabling tiling changes output), but 256px tiles are slow; community VRAM guidance is 8GB->512, 12GB->768, 16GB+->untiled, hence 768/64 here. Kontext-style: up to 16 refs as <Picture N>, strength 1.0. Not on .150 yet and gRPC support unconfirmed.\n\nVERIFIED LIVE on .150 (2026-12-23): 1024x1024 smoke test and the full 4096x4096 16MP render both generate (31.9MB PNG). The earlier 'not supported' caveat is obsolete: the model is served now. Expect FastH3-style spilling on a 12GB card - start at 1024 before spending a 16MP run."
 }
