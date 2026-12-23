@@ -677,6 +677,7 @@ class DrawThingsClient:
         keepalive_time_ms: int = 60000,
         keepalive_timeout_ms: int = 20000,
         max_send_message_length: int = 256 * 1024 * 1024,
+        max_receive_message_length: int = 256 * 1024 * 1024,
     ):
         """Initialize Draw Things client.
 
@@ -690,6 +691,9 @@ class DrawThingsClient:
             keepalive_timeout_ms: Time to wait for a ping acknowledgement.
             max_send_message_length: Maximum request size; defaults to 256 MB so
                 multi-image moodboards can be sent in one request.
+            max_receive_message_length: Maximum response size. 16 MP image
+                models return ~45 MB fpzip tensors, which the old 32 MB cap
+                rejected with 'Received message larger than max'.
         """
         self.server_address = server_address
 
@@ -699,7 +703,7 @@ class DrawThingsClient:
         # "Stream removed (Socket closed)" in the middle of a long generation.
         options = [
             ("grpc.max_send_message_length", max_send_message_length),
-            ("grpc.max_receive_message_length", 32 * 1024 * 1024),
+            ("grpc.max_receive_message_length", max_receive_message_length),
             ("grpc.keepalive_time_ms", keepalive_time_ms),
             ("grpc.keepalive_timeout_ms", keepalive_timeout_ms),
             ("grpc.keepalive_permit_without_calls", 0),
