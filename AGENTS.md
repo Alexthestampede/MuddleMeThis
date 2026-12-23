@@ -138,6 +138,8 @@ Never trust `img is not None` as a success signal in this app — inspect the pi
 
 No test framework — standalone scripts requiring a live Draw Things server (192.168.2.150:7859):
 
+**Text rendering is a separate failure mode.** Invented labels come out garbled (H3 Image turned a "red ball" sign into "BUF LROS"); *specified* text is rendered very well — the operator reproduced a full song's lyrics — so `--text` asks for a short quoted string and expects a human to spell-check it. The first Klein run produced "HELLO WORLD" with a stray glyph, which is exactly the kind of near-miss you only catch by reading it.
+
 **Default test model: FLUX.2 Klein 4B** (`flux_2_klein_4b_i8x.ckpt`) — small, fast (~10-12 s at 1024²), and kontext/edit-capable, so it exercises text-to-image, tiled decoding and the reference-image path in one go. Being a small model does not make it more reliable than SD1.5, which is fine: a fast run you actually look at beats a slow one you skip.
 
 ```bash
@@ -145,6 +147,7 @@ No test framework — standalone scripts requiring a live Draw Things server (19
 ./venv/bin/python test_smoke.py          # 1024² untiled, ~10 s
 ./venv/bin/python test_smoke.py --tiled  # + 512px tiled decoding
 ./venv/bin/python test_smoke.py --edit   # + reference-image edit (kontext)
+./venv/bin/python test_smoke.py --text   # render specified text and read every character
 
 # Video + speech audio test (speech exposes wrong pitch/sync; engine noise doesn't)
 ./venv/bin/python test_video_speech.py
