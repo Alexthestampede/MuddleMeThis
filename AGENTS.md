@@ -37,6 +37,9 @@ Access: http://localhost:7860
 - `settings/presets/*.json` — Model presets. **Our schema stores Draw Things keys** (`guidanceScale`, `hiresFix`, `resolutionDependentShift`) — dtline uses different keys (`recommended_cfg`, `hires_fix`); don't mix.
 - `settings/prompts/*.txt` — System prompts (expand.txt, extract.txt, refine.txt).
 
+## PNG metadata
+Generated PNGs carry the connector's **standardized metadata** (`dev/DTgRPCconnector/image_metadata.py`), added upstream 2026-12-24: A1111 `parameters`, Draw Things `Comment` JSON, `Description`, `Software`, plus our `XML:com.adobe.xmp` chunk. Built by `_png_metadata()` in app.py — use it instead of hand-rolling `PngInfo`, and keep the key names canonical (`c`, `uc`, `steps`, `sampler`, `scale`, `seed`, `size`, `model`, `strength`, `seed_mode`, `shift`, `clip_skip`, `lora`). `normalize_metadata()` also accepts legacy `prompt`/`negative_prompt`/`loras`.
+
 ## Critical Domain Knowledge
 
 ### gRPC Scale Factors (NOT pixels)

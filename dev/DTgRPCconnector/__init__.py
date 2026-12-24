@@ -27,7 +27,19 @@ from drawthings_client import (
     GenerationResult,
     StreamingProgressHandler,
     quick_generate,
-    SCHEDULER_MAP
+    SCHEDULER_MAP,
+)
+from presets import (
+    GenerationPreset,
+    PresetNotFoundError,
+    get_preset,
+    list_presets,
+    load_preset,
+)
+from image_metadata import (
+    build_metadata,
+    normalize_metadata,
+    pnginfo_from_metadata,
 )
 
 __version__ = "1.0.0"
@@ -39,5 +51,13 @@ __all__ = [
     "GenerationResult",
     "StreamingProgressHandler",
     "quick_generate",
-    "SCHEDULER_MAP"
+    "SCHEDULER_MAP",
+    "GenerationPreset",
+    "PresetNotFoundError",
+    "get_preset",
+    "list_presets",
+    "load_preset",
+    "build_metadata",
+    "normalize_metadata",
+    "pnginfo_from_metadata",
 ]

@@ -455,6 +455,57 @@ def _sampler_id(sampler_name: str) -> tuple:
     return SAMPLERS[SAMPLER_DEFAULT], False
 
 
+def _png_metadata(
+    *,
+    prompt: str,
+    negative_prompt: str,
+    model_file: str,
+    width: int,
+    height: int,
+    steps: int,
+    cfg_scale: float,
+    sampler_name: str,
+    seed: int,
+    shift: float,
+    clip_skip: int,
+    strength: float = 1.0,
+    seed_mode: int = 2,
+    loras=None,
+    xmp: str = "",
+    extra: Optional[dict] = None,
+):
+    """Build PNG chunks via the connector's standardized metadata module.
+
+    Emits A1111 ``parameters``, a Draw Things ``Comment`` JSON and
+    ``Description``/``Software``, plus our XMP chunk for Draw Things itself.
+    """
+    try:
+        from image_metadata import normalize_metadata, pnginfo_from_metadata
+    except ImportError:
+        return None
+
+    meta = {
+        "c": prompt,
+        "uc": negative_prompt,
+        "model": model_file,
+        "size": f"{width}x{height}",
+        "steps": int(steps),
+        "sampler": sampler_name,
+        "scale": float(cfg_scale),
+        "seed": int(seed) if seed is not None else None,
+        "strength": float(strength),
+        "seed_mode": int(seed_mode),
+        "shift": float(shift),
+        "clip_skip": int(clip_skip),
+        "lora": loras or [],
+        "created_with": f"MuddleMeThis {APP_VERSION}",
+        **(extra or {}),
+    }
+    normalized = normalize_metadata(meta)
+    chunks = {"XML:com.adobe.xmp": xmp, "xmp": xmp} if xmp else {}
+    return pnginfo_from_metadata(normalized, extra_chunks=chunks)
+
+
 def _release_llm_vram() -> None:
     """Unload Ollama models before a Draw Things run.
 
@@ -2174,30 +2225,7 @@ def generate_image(
             # Calculate generation time
             generation_time = time.time() - start_time
 
-            # Add metadata to image
-            metadata = PngInfo()
-            metadata.add_text("prompt", prompt)
-            metadata.add_text("comment", prompt)
-            metadata.add_text(
-                "negative_prompt", negative_prompt if negative_prompt else ""
-            )
-            metadata.add_text("model", model)
-            metadata.add_text("model_file", model_file)
-            if lora1 and lora1 != "None":
-                metadata.add_text("lora1", f"{lora1} ({lora1_weight})")
-            if lora2 and lora2 != "None":
-                metadata.add_text("lora2", f"{lora2} ({lora2_weight})")
-            metadata.add_text("steps", str(steps))
-            metadata.add_text("cfg_scale", str(cfg_scale))
-            metadata.add_text("sampler", sampler_name)
-            metadata.add_text("resolution", f"{width}x{height}")
-            metadata.add_text("seed", str(actual_seed))
-            metadata.add_text("shift", str(final_shift))
-            metadata.add_text("clip_skip", str(clip_skip))
-            metadata.add_text("generation_time", f"{generation_time:.2f}s")
-            metadata.add_text("created_with", "MuddleMeThis")
-
-            # Add Draw Things compatible XMP metadata
+            # Standardized metadata (A1111 parameters + Draw Things JSON)
             xmp_metadata = build_draw_things_xmp(
                 prompt=prompt,
                 negative_prompt=negative_prompt if negative_prompt else "",
@@ -2217,8 +2245,28 @@ def generate_image(
                 seed_mode=seed_mode,
                 clip_skip=clip_skip,
             )
-            metadata.add_text("XML:com.adobe.xmp", xmp_metadata)
-            metadata.add_text("xmp", xmp_metadata)
+            loras = []
+            if lora1 and lora1 != "None":
+                loras.append({"model": lora1, "weight": lora1_weight})
+            if lora2 and lora2 != "None":
+                loras.append({"model": lora2, "weight": lora2_weight})
+            metadata = _png_metadata(
+                prompt=prompt,
+                negative_prompt=negative_prompt if negative_prompt else "",
+                model_file=model_file,
+                width=width,
+                height=height,
+                steps=steps,
+                cfg_scale=cfg_scale,
+                sampler_name=sampler_name,
+                seed=actual_seed,
+                shift=final_shift,
+                clip_skip=clip_skip,
+                seed_mode=seed_mode,
+                loras=loras,
+                xmp=xmp_metadata,
+                extra={"generation_time": f"{generation_time:.2f}s"},
+            )
 
             # Save with metadata and better filename
             # Create output directory if it doesn't exist
@@ -2235,7 +2283,10 @@ def generate_image(
             filepath = output_dir / filename
 
             # Save as PNG with metadata
-            pil_image.save(filepath, "PNG", pnginfo=metadata)
+            if metadata is not None:
+                pil_image.save(filepath, "PNG", pnginfo=metadata)
+            else:
+                pil_image.save(filepath)
 
             final_status = status + f"✅ Generation complete!\n\n"
             final_status += f"⏱️  Generation time: {generation_time:.2f}s\n"
@@ -2881,11 +2932,6 @@ def edit_image(
             filename = f"edit_{timestamp}_{safe_instruction}.png"
             filepath = outputs_dir / filename
 
-            metadata = PngInfo()
-            metadata.add_text("prompt", instruction)
-            metadata.add_text("comment", instruction)
-            metadata.add_text("strength", str(strength))
-
             # Add Draw Things compatible XMP metadata for edits
             edit_xmp = build_draw_things_xmp(
                 prompt=instruction,
@@ -2902,16 +2948,27 @@ def edit_image(
                 seed_mode=seed_mode,
                 clip_skip=clip_skip,
             )
-            metadata.add_text("XML:com.adobe.xmp", edit_xmp)
-            metadata.add_text("xmp", edit_xmp)
-            metadata.add_text("model", model)
-            metadata.add_text("steps", str(steps))
-            metadata.add_text("cfg_scale", str(cfg_scale))
-            metadata.add_text("sampler", sampler_name)
-            metadata.add_text("seed", str(actual_seed))
-            metadata.add_text("shift", str(final_shift))
-            metadata.add_text("edit_time", f"{elapsed:.1f}s")
-            edited_pil.save(filepath, pnginfo=metadata)
+            metadata = _png_metadata(
+                prompt=instruction,
+                negative_prompt="",
+                model_file=model_file,
+                width=width,
+                height=height,
+                steps=steps,
+                cfg_scale=cfg_scale,
+                sampler_name=sampler_name,
+                seed=actual_seed,
+                shift=final_shift,
+                clip_skip=clip_skip,
+                strength=strength,
+                seed_mode=seed_mode,
+                xmp=edit_xmp,
+                extra={"edit_time": f"{elapsed:.1f}s"},
+            )
+            if metadata is not None:
+                edited_pil.save(filepath, "PNG", pnginfo=metadata)
+            else:
+                edited_pil.save(filepath)
 
             final_status = status + f"\n✅ Edit complete in {elapsed:.1f}s!\n"
             final_status += f"💾 Saved: {filename}\n"
